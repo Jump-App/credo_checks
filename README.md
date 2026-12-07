@@ -13,7 +13,8 @@ See the individual modules for detailed descriptions of each check type.
 - `Jump.CredoChecks.AssertElementSelectorCanNeverFail`: Prevents asserting on a `LiveViewTest.element/{2,3}` call, which can never fail since the function always returns a (possibly empty) list.
 - `Jump.CredoChecks.AssertReceiveTimeout`: Flags `assert_receive` calls that specify explicit timeouts. These timeouts can seem like a fine idea in dev, but when your test later runs on a dog-slow CI machine, the tight timeouts can cause flakiness. (In CI, you might run with an absurdly long timeout to avoid flakiness.)
     - Supports an optional `min_assert_receive_timeout` parameter that allows literal `assert_receive` timeouts greater than or equal to the configured minimum
-    - Also supports an optional `max_refute_receive_timeout` parameter that flags `refute_receive` calls whose timeout exceeds the configured maximum (because `refute_receive` always blocks for its full timeout, setting a lower bound on the test's runtime)
+    - Also supports an optional `max_refute_receive_timeout` parameter that flags `refute_receive` calls whose timeout exceeds the configured maximum (because `refute_receive` always blocks for its full timeout, setting a lower bound on the test's runtime). The same cap applies to PhoenixTest `refute_has` calls that pass an explicit `:timeout`.
+    - A timeout held in a module attribute (`@timeout 5_000`) counts as a literal, as long as the attribute is assigned exactly once in the same module and holds an integer literal
 - `Jump.CredoChecks.AvoidFunctionLevelElse`: Prevents botched refactors or rebases from introducing `else` clauses at the top level of a function body.
 
     ```elixir
@@ -34,12 +35,38 @@ See the individual modules for detailed descriptions of each check type.
     end
     ```
 - `Jump.CredoChecks.AvoidLoggerConfigureInTest`: Ensure your tests don't call `Logger.configure/1` and thereby affect log levels for other tests.
+- `Jump.CredoChecks.AvoidModifyingStructBeforeChangeset`: Flags structs that are modified (via `%{struct | field: value}`, `Map.put/3`, `struct/2`, a local helper function, etc.) before being passed into a changeset function. Values set on the struct aren't tracked as changes, so they bypass all changeset validation. On insert, they're written to the database unvalidated; on update, they're silently not saved at all (even though the struct returned by `Repo.update/2` has them). Building a new struct like `%User{account_id: id}` is not flagged.
+
+    ```elixir
+    # ❌ Bad — Repo.update/2 never saves account_id, though the returned user has it
+    %{existing_user | account_id: account_id}
+    |> User.changeset(params)
+    |> Repo.update()
+
+    # ✅ Good — account_id can be tracked as a change and validated
+    existing_user
+    |> User.changeset(params, account_id)
+    |> Repo.update()
+    ```
 - `Jump.CredoChecks.AvoidSocketAssignsInTest`: Ensure that tests assert on expected user behavior rather than introspecting socket `assigns`.
 - `Jump.CredoChecks.ConditionalAssertion`: Flags assertions that include an "or," like `assert foo == :bar or baz == :bop` or `assert foo > 0 || bop > 0`.
 - `Jump.CredoChecks.DoctestIExExamples`: Ensures that modules with interactive Elixir examples in their docstrings have a corresponding test file that runs those doctests.
 - `Jump.CredoChecks.ForbiddenFunction`: Alerts with a custom error message when particular functions are called.
 - `Jump.CredoChecks.LiveViewFormCanBeRehydrated`: Ensures any form with a `phx-submit` attribute also includes an ID and `phx-change` handler. Without these, LiveView can't maintain frontend form state across deploys/reconnects, leading to the form being totally reset.
+- `Jump.CredoChecks.LiveViewPubSubRequiresConnected`: Flags `Phoenix.PubSub.subscribe/{2,3}` calls (or your custom wrappers) in LiveView `mount/3` that are not wrapped in `if connected?(socket)`. LiveView mount runs twice (disconnected static render, then websocket), so unguarded subscriptions attach to a process that is about to die.
 - `Jump.CredoChecks.NoManualContentDisposition`: Ensures you use `Phoenix.Controller.send_download/3` rather than of manually setting `content-disposition`. This provides a backstop against accidentally failing to properly sanitize filenames in response headers (a potential security vulnerability).
+- `Jump.CredoChecks.NoWordSigilInterpolation`: Flags interpolation inside lowercase word sigils (`~w`). Word sigils split their contents on whitespace *after* interpolation, so quoting does not keep a phrase together and an interpolated value can silently become several list items. Use an explicit list instead. Applies to all lowercase `~w` modifiers (strings, atoms, and charlists); `~W` is not flagged.
+
+    ```elixir
+    two_names = "john smith"
+    # ❌ Bad — this is a confusing - is it 3-elements list or 4-elements list? (it's the latter)
+    ~w(hello #{two_names} world)
+
+    # ✅ Good
+    ["hello", two_names, "world"]
+    # or
+    ["hello", "world"] ++ two_names
+    ```
 - `Jump.CredoChecks.UndeclaredExternalResource`: Ensures modules that read from the file system at compile time (e.g., `File.read!/1` in a module attribute) declare a corresponding `@external_resource` so that editing the file on disk triggers a recompile.
 
     ```elixir
@@ -62,6 +89,20 @@ See the individual modules for detailed descriptions of each check type.
 - `Jump.CredoChecks.TooManyAssertions`: Flags tests that make an excessive number of assertions, generally indicating a test that conflates multiple concerns. Defaults to 20 asserts at max.
 - `Jump.CredoChecks.TopLevelAliasImportRequire`: Ensures `alias`, `import`, and `require` statements occur only at the top level of a module, rather than within a function.
 - `Jump.CredoChecks.UseObanProWorker`: Ensures your Oban worker modules consistently `use Oban.Pro.Worker` rather than `use Oban.Worker` so that you get all the benefits of the Pro package.
+    - Supports an optional `:supported_worker_modules` parameter (default: `[Oban.Pro.Worker]`). Replace or extend the list with project-specific wrappers.
+    - Also flags `process/1` callbacks that expect string keys in the job args when the worker declares an `args_schema`, since the schema guarantees the args always have atom keys and such matches can never succeed.
+
+    ```elixir
+    args_schema do
+      field :service, :string, required: true
+    end
+
+    # ❌ Never matches — args_schema casts args to atom keys
+    def process(%Oban.Job{args: %{"service" => service}}), do: ...
+
+    # ✅ Good
+    def process(%Oban.Job{args: %{service: service}}), do: ...
+    ```
 - `Jump.CredoChecks.VacuousTest`: Ensures tests actually exercise your production code. Especially useful to detect poor-quality tests generated by LLMs.
 
     ```elixir
@@ -96,6 +137,7 @@ See the individual modules for detailed descriptions of each check type.
     ```
 - `Jump.CredoChecks.PreferChangeOverUpDownMigrations`: Detects Ecto migrations which define separate `up`/`down`
   callbacks but could instead take advantage of Ecto's automatic reversibility by using `change/0`.
+- `Jump.CredoChecks.QuotedHEExInterpolation`: Warns on quoted HEEx attributes like `id="button-#{num}"`; use `id={"button-#{num}"}` instead. Only inline `~H` sigils are checked; `.html.heex` template files are not. For an intentional literal, place `<%!-- credo:disable-for-next-tag Jump.CredoChecks.QuotedHEExInterpolation --%>` immediately before the opening tag (whitespace is allowed).
 - `Jump.CredoChecks.UnusedLiveViewAssign`: Detects LiveView assigns that are written by a module but never read in that module's Elixir or HEEx source.
 
 
@@ -111,7 +153,7 @@ The following instructions assume you already have Credo configured and working 
     ```elixir
     def deps do
       [
-        {:jump_credo_checks, "~> 0.4", only: [:dev], runtime: false},
+        {:jump_credo_checks, "~> 0.7", only: [:dev], runtime: false},
       ]
     end
     ```
@@ -126,17 +168,19 @@ The following instructions assume you already have Credo configured and working 
             enabled: [
               {Jump.CredoChecks.AssertElementSelectorCanNeverFail, []},
               # Default min_assert_receive_timeout and max_refute_receive_timeout are both nil
-              # (any explicit assert_receive timeout is flagged; refute_receive timeouts are not checked).
+              # (any explicit assert_receive timeout is flagged; refute_receive/refute_has timeouts are not checked).
               # - Set min_assert_receive_timeout to allow explicit assert_receive timeouts that are
               #   integer literals >= the configured value.
               # - Set max_refute_receive_timeout to flag refute_receive calls with timeouts longer than
-              #   the configured value. Because refute_receive always blocks for its full timeout, a long
-              #   refute_receive sets a lower bound on how long the entire test takes to run.
+              #   the configured value, and PhoenixTest refute_has calls that pass an explicit timeout
+              #   longer than the configured value. Because these refutes wait out their timeout,
+              #   a long one sets a lower bound on how long the entire test takes to run.
               {Jump.CredoChecks.AssertReceiveTimeout,
                 min_assert_receive_timeout: 1_000,
                 max_refute_receive_timeout: 100},
               {Jump.CredoChecks.AvoidFunctionLevelElse, []},
               {Jump.CredoChecks.AvoidLoggerConfigureInTest, []},
+              {Jump.CredoChecks.AvoidModifyingStructBeforeChangeset, []},
               # Default exclusion list is empty
               {Jump.CredoChecks.AvoidSocketAssignsInTest, excluded: ["test/app_web/plugs/"]},
               {Jump.CredoChecks.ConditionalAssertion, []},
@@ -155,11 +199,15 @@ The following instructions assume you already have Credo configured and working 
                  {:erlang, :binary_to_term, "Use Plug.Crypto.non_executable_binary_to_term/2 instead."},
                ]},
               {Jump.CredoChecks.LiveViewFormCanBeRehydrated, excluded: ["lib/my_app/"]},
+              {Jump.CredoChecks.LiveViewPubSubRequiresConnected,
+               custom_pubsub_functions: [{MyAppWeb.PubSub, :subscribe}, {:my_imported_subscribe, 1}]},
               {Jump.CredoChecks.NoManualContentDisposition, []},
+              {Jump.CredoChecks.NoWordSigilInterpolation, []},
               {Jump.CredoChecks.UndeclaredExternalResource, []},
               # Default start_after is "0"
               {Jump.CredoChecks.PreferChangeOverUpDownMigrations, start_after: "20240101000000"},
               {Jump.CredoChecks.PreferTextColumns, start_after: "20240101000000"},
+              {Jump.CredoChecks.QuotedHEExInterpolation, []},
               # Exclude files that intentionally decode fully-trusted (never attacker-controlled) input
               {Jump.CredoChecks.SafeBinaryToTerm, files: %{excluded: ["lib/my_app/trusted_decoder.ex"]}},
               {Jump.CredoChecks.TestHasNoAssertions, custom_assertion_functions: [:await_has, :await_with_timeout]},
@@ -175,7 +223,9 @@ The following instructions assume you already have Credo configured and working 
                    {MyApp.LiveHelpers, :assign_tenant, 3}
                  ]
                ]},
-              {Jump.CredoChecks.UseObanProWorker, []},
+              # Default supported_worker_modules is [Oban.Pro.Worker].
+              {Jump.CredoChecks.UseObanProWorker,
+               supported_worker_modules: [Oban.Pro.Worker, MyApp.CustomObanWorker]},
               {Jump.CredoChecks.VacuousTest,
                 [
                   # When true (default), tests that destructure setup context 

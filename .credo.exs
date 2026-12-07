@@ -68,10 +68,11 @@
         enabled: [
           {Jump.CredoChecks.AssertElementSelectorCanNeverFail, []},
           # Default min_assert_receive_timeout and max_refute_receive_timeout are both nil
-          # (any explicit assert_receive timeout is flagged; refute_receive timeouts are not checked)
+          # (any explicit assert_receive timeout is flagged; refute_receive/refute_has timeouts are not checked)
           {Jump.CredoChecks.AssertReceiveTimeout, min_assert_receive_timeout: 1_000, max_refute_receive_timeout: 100},
           {Jump.CredoChecks.AvoidFunctionLevelElse, []},
           {Jump.CredoChecks.AvoidLoggerConfigureInTest, []},
+          {Jump.CredoChecks.AvoidModifyingStructBeforeChangeset, []},
           # Default exclusion list is empty
           {Jump.CredoChecks.AvoidSocketAssignsInTest, excluded: ["test/app_web/plugs/"]},
           {Jump.CredoChecks.ConditionalAssertion, []},
@@ -91,9 +92,12 @@
              {:erlang, :binary_to_term, "Use Plug.Crypto.non_executable_binary_to_term/2 instead."}
            ]},
           {Jump.CredoChecks.LiveViewFormCanBeRehydrated, excluded: ["lib/my_app/"]},
+          {Jump.CredoChecks.LiveViewPubSubRequiresConnected, custom_pubsub_functions: [{MyAppWeb.PubSub, :subscribe}]},
+          {Jump.CredoChecks.NoWordSigilInterpolation, []},
           {Jump.CredoChecks.PreferChangeOverUpDownMigrations, start_after: "20240101000000"},
           # Default start_after is "0"
           {Jump.CredoChecks.PreferTextColumns, start_after: "20240101000000"},
+          {Jump.CredoChecks.QuotedHEExInterpolation, []},
           {Jump.CredoChecks.SafeBinaryToTerm, []},
           {Jump.CredoChecks.TestHasNoAssertions, custom_assertion_functions: [:await_has, :await_with_timeout]},
           # Default max_assertions is 20
@@ -138,11 +142,6 @@
           #
           {Credo.Check.Design.AliasUsage, [priority: :low, if_nested_deeper_than: 2, if_called_more_often_than: 0]},
           {Credo.Check.Design.TagFIXME, []},
-          # You can also customize the exit_status of each check.
-          # If you don't want TODO comments to cause `mix credo` to fail, just
-          # set this value to 0 (zero).
-          #
-          {Credo.Check.Design.TagTODO, [exit_status: 2]},
 
           #
           ## Readability Checks
@@ -217,6 +216,8 @@
           {Credo.Check.Warning.WrongTestFilename, []}
         ],
         disabled: [
+          {Credo.Check.Design.TagTODO, [exit_status: 2]},
+
           #
           # Checks scheduled for next check update (opt-in for now)
           {Credo.Check.Refactor.UtcNowTruncate, []},
